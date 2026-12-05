@@ -1,25 +1,55 @@
-# Configuración de desarrollo (sin secretos).
+# Configuración del proyecto Heart Disease (sin secretos).
 # Se selecciona con APP_ENV=dev (valor por defecto).
 entorno: dev
 semilla: 42
 
 datos:
   ruta: data/alt/heart_disease.csv
-  metadatos: data/alt/heart_desease.metadata.json # contiene el hash oficial
+  metadatos: data/alt/heart_disease.metadata.json  # contiene el hash oficial
   target: target
-  test_size: 0.2      # 80% train / 20% test, estratificado
-  
-modelo:
-  tipo: regresion_logistica        # regresion_logistica | random_forest (ver models.py)
-  parametros:
-    C: 1.0
-    max_iter: 1000
-  umbral: 0.5
+  test_size: 0.2        # 80% train / 20% test, estratificado
+
+# Experimentos que se comparan con validación cruzada SOLO dentro de train.
+# Cada uno genera un run en MLflow y una fila en resultados/experimentos.csv.
+experimentos:
+  - nombre: baseline_dummy
+    tipo: dummy
+    parametros: {strategy: most_frequent}
+  - nombre: logreg_C1
+    tipo: regresion_logistica
+    parametros: {C: 1.0, max_iter: 1000}
+  - nombre: logreg_C0.1_balanced
+    tipo: regresion_logistica
+    parametros: {C: 0.1, class_weight: balanced, max_iter: 1000}
+  - nombre: rf_200_prof5
+    tipo: random_forest
+    parametros: {n_estimators: 200, max_depth: 5, random_state: 42}
+  - nombre: rf_300_balanced
+    tipo: random_forest
+    parametros:
+      n_estimators: 300
+      min_samples_leaf: 3
+      class_weight: balanced
+      random_state: 42
+
+validacion:
+  cv: 5                     # StratifiedKFold con shuffle y la semilla global
+
+seleccion:
+  metrica: recall           # métrica principal: recall de la clase positiva
+  precision_minima: 0.70    # evita elegir un modelo que lo marca todo como enfermo
+
+umbral: 0.5
 
 artefactos:
   dir: artifacts
   modelo: artifacts/model.joblib
   metadatos: artifacts/metadata.json
+
+resultados:                 # evidencias versionadas en Git
+  dir: resultados
+  experimentos: resultados/experimentos.csv
+  metricas_test: resultados/metricas_test.json
 
 mlflow:
   tracking_uri: sqlite:///mlflow.db
@@ -32,5 +62,5 @@ api:
 
 monitorizacion:
   referencia: data/monitoring/referencia.csv
-  actual: data//monitoring/actual.csv
+  actual: data/monitoring/actual.csv
   informe: reports/drift_report.html
