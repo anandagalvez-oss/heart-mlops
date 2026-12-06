@@ -1,57 +1,61 @@
 """Contrato de entrada/salida del servicio de predicción.
 
-Lo comparten la API (valida la entrada y la respuesta) y la interfaz Streamlit
-(valida la respuesta recibida). Solo depende de Pydantic: la UI no necesita
-importar scikit-learn ni cargar el modelo.
+Lo comparten la API y la inferencia batch, de modo que ambas vías validan
+los datos con las mismas reglas. Los rangos admitidos siguen el diccionario
+de `data/alt/README.md`, con un margen razonable en las variables numéricas.
 """
 
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+EJEMPLO_VALIDO = {
+    "age": 63,
+    "sex": 1,
+    "cp": 1,
+    "trestbps": 145,
+    "chol": 233,
+    "fbs": 1,
+    "restecg": 2,
+    "thalach": 150,
+    "exang": 0,
+    "oldpeak": 2.3,
+    "slope": 3,
+    "ca": 0,
+    "thal": 6,
+}
 
-class Cliente(BaseModel):
-    """Representa una fila de entrada con las features del modelo."""
 
-    # Configuración común del contrato: no aceptar campos desconocidos ayuda
-    # a detectar errores tipográficos en las peticiones.
+class Paciente(BaseModel):
+    """Una fila de entrada con las 13 variables predictoras (sin `target`)."""
+
+    # extra="forbid": un campo desconocido (p. ej. `target` o una errata)
+    # se rechaza en lugar de ignorarse en silencio.
     model_config = ConfigDict(
-        extra="forbid",
-        # Este ejemplo se publica también en la documentación OpenAPI de FastAPI.
-        json_schema_extra={
-            "examples": [
-                {
-                    "antiguedad_meses": 12,
-                    "cuota_mensual": 70.35,
-                    "tipo_contrato": "mensual",
-                    "tipo_internet": "fibra",
-                    "metodo_pago": "cheque_electronico",
-                }
-            ]
-        },
+        extra="forbid", json_schema_extra={"examples": [EJEMPLO_VALIDO]}
     )
 
-    # Features del cliente que se usarán como entrada del modelo
-    antiguedad_meses: int = Field(ge=0, le=120, description="Meses como cliente")
-    cuota_mensual: float = Field(gt=0, le=500, allow_inf_nan=False, description="Cuota mensual del cliente")
-    tipo_contrato: Literal["mensual", "anual", "bianual"]
-    tipo_internet: Literal["dsl", "fibra", "sin_internet"]
-    metodo_pago: Literal["cheque_electronico", "cheque_postal", "transferencia", "tarjeta"]
+    age: int = Field(ge=1, le=120, description="Edad en años")
+    sex: Literal[0, 1] = Field(description="0 femenino, 1 masculino")
+    cp: Literal[1, 2, 3, 4] = Field(description="Tipo de dolor torácico")
+    trestbps: int = Field(ge=50, le=250, description="Presión en reposo (mmHg)")
+    chol: int = Field(ge=50, le=700, description="Colesterol sérico (mg/dl)")
+    fbs: Literal[0, 1] = Field(description="Glucemia en ayunas > 120 mg/dl")
+    restecg: Literal[0, 1, 2] = Field(description="Electrocardiograma en reposo")
+    thalach: int = Field(ge=50, le=250, description="Frecuencia cardíaca máxima")
+    exang: Literal[0, 1] = Field(description="Angina inducida por ejercicio")
+    oldpeak: float = Field(ge=0, le=10, allow_inf_nan=False, description="Depresión ST")
+    slope: Literal[1, 2, 3] = Field(description="Pendiente del segmento ST")
+    # `ca` y `thal` admiten ausentes, igual que en los datos de entrenamiento;
+    # el pipeline los imputa.
+    ca: Literal[0, 1, 2, 3] | None = Field(default=None, description="Vasos (0-3)")
+    thal: Literal[3, 6, 7] | None = Field(default=None, description="Talasemia")
 
 
 class Prediccion(BaseModel):
-    """Representa la respuesta validada de POST /predict."""
+    """Respuesta de POST /predict."""
 
-    # Literal limita la clase a los dos valores posibles del problema binario.
-    abandona: Literal[0, 1]
-    # Las probabilidades y el umbral deben ser números finitos entre 0 y 1.
+    clase: Literal[0, 1] = Field(description="1 = presencia de enfermedad")
     probabilidad: float = Field(ge=0, le=1, allow_inf_nan=False)
     umbral: float = Field(ge=0, le=1, allow_inf_nan=False)
-    # Una versión no vacía permite identificar qué modelo generó la respuesta.
-    model_version: int
-
-class Persona(BaseModel):
-
-    nombre: str
-    edad: int = Field(ge=0, le=120)
-    altura: float
+    model_version: str = Field(min_length=1)

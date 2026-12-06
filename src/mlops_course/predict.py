@@ -1,125 +1,162 @@
 """Carga del modelo y predicción (en memoria y batch sobre CSV).
 
-Uso batch (se crea en la sesión 1 y se usa en la sesión 3), desde la raíz del proyecto:
+Uso batch, desde la raíz del proyecto:
 
-    uv run python -m mlops_course.predict --input data/churn_nuevos.csv \
+    uv run python -m mlops_course.predict --input ejemplos/lote_valido.csv \
         --output reports/predicciones.csv
+
+Cada fila se valida con el mismo contrato que la API (`schemas.Paciente`).
+Las filas válidas reciben predicción; las inválidas se conservan con un
+mensaje en la columna `error`, de modo que la salida mantiene la
+correspondencia con las filas de entrada.
 """
 
 import argparse
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import joblib
-import mlflow
-import mlflow.sklearn
 import pandas as pd
+from pydantic import ValidationError
 
-from mlops_course.config import load_config, resolve_path, tracking_uri
-from mlops_course.data import load_data, FEATURES
+from mlops_course.config import load_config, resolve_path
+from mlops_course.data import FEATURES, TARGET
+from mlops_course.schemas import Paciente
 
 
 def load_model(cfg: dict) -> tuple[Any, dict]:
     """Carga el pipeline local y sus metadatos desde las rutas de la configuración.
 
-    Solo cargar artefactos joblib generados por nosotros: deserializar un fichero
-    no confiable puede ejecutar código.
+    Solo se cargan artefactos joblib generados por nosotros: deserializar un
+    fichero no confiable puede ejecutar código.
+
+    Raises:
+        FileNotFoundError: Si falta el modelo o sus metadatos.
     """
-    # Comprobar que existe cfg["artefactos"]["modelo"] (FileNotFoundError
-    # con un mensaje útil si no), cargarlo con joblib.load y leer el JSON de
-    # cfg["artefactos"]["metadatos"]. Devolver (modelo, metadatos).
-
-    # Cargamos la ruta del modelo y comprobamos si existe
     ruta_modelo = resolve_path(cfg["artefactos"]["modelo"])
-    if not ruta_modelo.exists():
-        raise FileNotFoundError(
-            f"No existe {ruta_modelo}. Para ello tienes que entrenar antes un modelo."
-        )
-
-    # Deserializamos nuestro modelo
-    modelo = joblib.load(ruta_modelo)
-
-    # Leemos nuestros metadatos (JSON)
     ruta_metadatos = resolve_path(cfg["artefactos"]["metadatos"])
-
-    if not ruta_metadatos.exists():
-        raise FileNotFoundError(
-            f"No existe {ruta_metadatos}. Para ello tienes que entrenar antes un modelo y generar sus metadatos."
-        )
-
-    with ruta_metadatos.open("r", encoding="utf-8") as f:
-            metadatos = json.load(f)
-
+    for ruta in (ruta_modelo, ruta_metadatos):
+        if not ruta.exists():
+            raise FileNotFoundError(
+                f"No existe {ruta.name}. Entrena primero el modelo con: "
+                "uv run python -m mlops_course.train"
+            )
+    modelo = joblib.load(ruta_modelo)
+    metadatos = json.loads(ruta_metadatos.read_text(encoding="utf-8"))
     return modelo, metadatos
 
 
-def load_registered_model(cfg: dict, version: str):
-    """Carga una versión concreta del Model Registry de MLflow."""
-    mlflow.set_tracking_uri(tracking_uri(cfg))
-    uri = f"models:/{cfg['mlflow']['modelo_registrado']}/{version}"
-    return mlflow.sklearn.load_model(uri)
-
-
 def predict_df(model, df: pd.DataFrame, umbral: float) -> pd.DataFrame:
-    """Devuelve `probabilidad` de abandono y clase `abandona` para cada fila."""
-    # Usar model.predict_proba sobre df[FEATURES], quedarse con la
-    # columna de la clase 1 y aplicar el umbral. Devolver un DataFrame con las
-    # columnas "probabilidad" y "abandona" y el mismo índice que df.
-
-    # Obtenemos la probabilidad y la clase predicha
+    """Devuelve `probabilidad` de la clase positiva y `clase` para cada fila."""
     y_proba = model.predict_proba(df[FEATURES])[:, 1]
-    y_pred = (y_proba >= umbral).astype(int)
+    return pd.DataFrame(
+        {"probabilidad": y_proba, "clase": (y_proba >= umbral).astype(int)},
+        index=df.index,
+    )
 
-    # Construimos un dataframe con ambas variables
-    df_resultados = pd.DataFrame({
-        "probabilidad" : y_proba,
-        "abandona" : y_pred
-    }, index=df.index)
 
-    return df_resultados
+def describir_error(error: ValidationError) -> str:
+    """Resume un error de validación sin incluir los valores clínicos."""
+    partes = []
+    for e in error.errors():
+        campo = ".".join(str(p) for p in e["loc"]) or "fila"
+        partes.append(f"{campo}: {e['msg']}")
+    return "; ".join(partes)
+
+
+def validar_columnas(df: pd.DataFrame) -> None:
+    """Comprueba que el CSV tiene exactamente las columnas esperadas.
+
+    Raises:
+        ValueError: Si incluye `target`, columnas desconocidas o le faltan.
+    """
+    if TARGET in df.columns:
+        raise ValueError("El CSV de inferencia no debe incluir la columna 'target'")
+    faltan = [c for c in FEATURES if c not in df.columns]
+    sobran = [c for c in df.columns if c not in FEATURES]
+    if faltan or sobran:
+        raise ValueError(f"Columnas incorrectas. Faltan: {faltan}. Sobran: {sobran}")
+
+
+def registrar_inferencia(
+    cfg: dict, origen: str, version: str, n: int, n_errores: int, errores=None
+) -> None:
+    """Añade una línea al registro de inferencia (sin valores clínicos)."""
+    ruta = resolve_path(cfg["inferencia"]["registro"])
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    entrada = {
+        "fecha": datetime.now().isoformat(timespec="seconds"),
+        "origen": origen,
+        "model_version": version,
+        "registros": n,
+        "errores": n_errores,
+        # Solo los nombres de los campos con error, nunca sus valores.
+        "campos_con_error": sorted(set(errores or [])),
+    }
+    with ruta.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entrada, ensure_ascii=False) + "\n")
 
 
 def batch_predict(cfg: dict, entrada: Path, salida: Path) -> pd.DataFrame:
-    """Scoring batch: lee un CSV, predice y guarda el resultado con la versión."""
-    # Cargar modelo y metadatos (load_model), leer el CSV de entrada,
-    # comprobar columnas, unir las predicciones (predict_df) al DataFrame original,
-    # añadir columnas "umbral" y "model_version", guardar en `salida` y devolverlo.
-
-    ## Deserializamos el modelo y cargamos sus metadatos
+    """Predicción batch: valida, predice y guarda el resultado con la versión."""
     modelo, metadatos = load_model(cfg)
+    umbral, version = metadatos["umbral"], metadatos["model_version"]
 
-    # Cargamos los datos
-    df = load_data(entrada, es_entrenamiento=False)
+    df = pd.read_csv(entrada)
+    validar_columnas(df)
 
-    # Hacemos la predicción con el modelo
-    umbral=cfg["modelo"]["umbral"]
-    df_prediccion = predict_df(model=modelo, df=df, umbral=umbral)
-    
-    # Creamos el diccionario 
-    df_resultado = df.join(df_prediccion)
-    df_resultado['umbral'] = umbral
-    df_resultado['model_version'] = metadatos["model_version"]
+    # Validación fila a fila con el mismo contrato que la API.
+    validas, errores, campos = [], {}, []
+    for i, fila in df.iterrows():
+        datos = {k: (None if pd.isna(v) else v) for k, v in fila.items()}
+        try:
+            validas.append((i, Paciente(**datos).model_dump()))
+        except ValidationError as e:
+            errores[i] = describir_error(e)
+            campos += [str(err["loc"][0]) for err in e.errors() if err["loc"]]
 
-    # Verificamos si salida existe
+    resultado = df.copy()
+    resultado.insert(0, "fila", range(1, len(df) + 1))
+    resultado["probabilidad"] = None
+    resultado["clase"] = None
+    if validas:
+        indices, filas = zip(*validas, strict=True)
+        X = pd.DataFrame(list(filas), index=list(indices))
+        pred = predict_df(modelo, X, umbral)
+        resultado.loc[pred.index, "probabilidad"] = pred["probabilidad"].round(4)
+        resultado.loc[pred.index, "clase"] = pred["clase"]
+    resultado["error"] = pd.Series(errores, dtype="object")
+    resultado["umbral"] = umbral
+    resultado["model_version"] = version
+
     salida.parent.mkdir(parents=True, exist_ok=True)
-    df_resultado.to_csv(salida, index=False)
-
-    print(f"El resultado de las predicciones son {len(df_resultado)} usuarios con predicción de si abandonan o no")
-
-    return df_resultado
+    resultado.to_csv(salida, index=False)
+    registrar_inferencia(cfg, "batch", version, len(df), len(errores), campos)
+    print(
+        f"{len(df)} filas procesadas con {version}: "
+        f"{len(validas)} predicciones y {len(errores)} con error -> {salida}"
+    )
+    return resultado
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Predicción batch sobre un CSV")
     parser.add_argument("--entorno", default=None)
-    parser.add_argument("--input", default="data/churn_nuevos.csv")
+    parser.add_argument("--input", default="ejemplos/lote_valido.csv")
     parser.add_argument("--output", default="reports/predicciones.csv")
     args = parser.parse_args()
     cfg = load_config(args.entorno)
-    df_resultado = batch_predict(cfg, resolve_path(args.input), resolve_path(args.output))
+    try:
+        resultado = batch_predict(
+            cfg, resolve_path(args.input), resolve_path(args.output)
+        )
+    except (FileNotFoundError, ValueError) as error:
+        raise SystemExit(f"ERROR: {error}") from None
+    columnas = ["fila", "probabilidad", "clase", "error", "model_version"]
+    print(resultado[columnas].to_string(index=False))
 
-    print(df_resultado)
 
 if __name__ == "__main__":
     main()

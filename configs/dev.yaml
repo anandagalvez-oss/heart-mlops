@@ -56,6 +56,9 @@ mlflow:
   experimento: heart-disease
   modelo_registrado: heart-disease
 
+inferencia:
+  registro: logs/inferencia.jsonl   # fecha, versión, nº registros y errores (sin datos clínicos)
+
 api:
   host: 127.0.0.1
   port: 8000

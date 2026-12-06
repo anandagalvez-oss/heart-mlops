@@ -14,10 +14,10 @@ reports/
 mlruns/
 mlartifacts/
 mlflow.db
+logs/
 
-# Datos derivados de la sesión 4 (se regeneran con `monitoring simular`)
-data/churn_referencia.csv
-data/churn_actual.csv
+# Datos derivados para la simulación de drift (se regeneran en la Fase 4)
+data/monitoring/
 
 # Secretos y configuración personal: NUNCA al repositorio
 .env

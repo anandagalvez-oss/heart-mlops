@@ -10,95 +10,100 @@ Documentación interactiva: http://127.0.0.1:8000/docs
 from contextlib import asynccontextmanager
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from mlops_course.config import load_config
-from mlops_course.predict import load_model, predict_df
-from mlops_course.schemas import Cliente, Prediccion
+from mlops_course.predict import load_model, predict_df, registrar_inferencia
+from mlops_course.schemas import Paciente, Prediccion
 
-# Estado compartido por los endpoints y rellenado durante el ciclo de vida
-# de la aplicación (una vez al arrancar, no por cada petición).
+# Estado compartido por los endpoints; se rellena una vez al arrancar.
 estado: dict = {}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Gestiona los recursos compartidos durante la vida de la API.
+    """Carga configuración y modelo al arrancar (no en cada petición).
 
-    Args:
-        app: Aplicación FastAPI que está iniciando o cerrando.
-
-    Yields:
-        None: Cede el control a FastAPI mientras la aplicación está activa.
+    Si el artefacto no existe, la API arranca igualmente: /health informa del
+    problema y /predict responde 503 con un mensaje comprensible.
     """
-    # El bloque anterior a `yield` se ejecuta al arrancar y el posterior,
-    # al cerrar la aplicación. Así el modelo no se carga en cada petición.
-   
-    # Cargamos la configuración y el modelo al arrancar la API
-    cfg = load_config()
-    modelo, metadatos = load_model(cfg)
-
-    # Guardamos el modelo y sus metadatos en el estado compartido
-    estado.update(
-        modelo=modelo,
-        umbral=metadatos["umbral"],
-        model_version=metadatos["model_version"]
-    )
-
-    print(f"Cargado modelo: {estado['model_version']} con umbral {estado['umbral']}")
-
-    # Cede el control a FastAPI mientras la aplicación está activa
-    # El control se cede a FastAPI hasta que la aplicación se cierre
+    estado["cfg"] = load_config()
+    try:
+        modelo, metadatos = load_model(estado["cfg"])
+        estado.update(
+            modelo=modelo,
+            umbral=metadatos["umbral"],
+            model_version=metadatos["model_version"],
+        )
+        print(f"Modelo {estado['model_version']} cargado (umbral {estado['umbral']})")
+    except FileNotFoundError as error:
+        estado["error_carga"] = str(error)
+        print(f"AVISO: {error}")
     yield
-    
-    # Evita conservar referencias al modelo después de cerrar la API.
     estado.clear()
 
 
-app = FastAPI(title="API de abandono de clientes", version="1.0", lifespan=lifespan)
+app = FastAPI(
+    title="API Heart Disease (uso académico, no clínico)",
+    version="1.0",
+    lifespan=lifespan,
+)
+
+
+@app.exception_handler(RequestValidationError)
+async def errores_de_validacion(request: Request, exc: RequestValidationError):
+    """Devuelve los errores de entrada en un formato breve y comprensible."""
+    errores = [
+        {
+            "campo": ".".join(str(p) for p in e["loc"] if p != "body") or "body",
+            "mensaje": e["msg"],
+        }
+        for e in exc.errors()
+    ]
+    campos = [e["campo"] for e in errores]
+    if "cfg" in estado:
+        registrar_inferencia(
+            estado["cfg"],
+            "api",
+            estado.get("model_version", "sin_modelo"),
+            1,
+            1,
+            campos,
+        )
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Entrada no válida", "errores": errores},
+    )
 
 
 @app.get("/health")
 def health() -> dict:
-    """Devuelve el estado de salud y la versión del modelo cargado.
-
-    Returns:
-        dict: Estado de la API y versión del modelo, si se ha cargado.
-    """
-    return {"status": "ok", "model_version": estado.get("model_version")}
+    """Estado de la API y versión del modelo cargado."""
+    if "modelo" in estado:
+        return {"status": "ok", "model_version": estado["model_version"]}
+    return {"status": "sin_modelo", "detalle": estado.get("error_carga")}
 
 
 @app.post("/predict", response_model=Prediccion)
-def predict(cliente: Cliente) -> Prediccion:
-    """Predice la probabilidad de abandono de un cliente.
+def predict(paciente: Paciente) -> Prediccion:
+    """Predice la probabilidad de presencia de enfermedad de un paciente.
 
-    Args:
-        cliente: Datos de entrada validados según el esquema Cliente.
-
-    Returns:
-        Prediccion: Clase predicha, probabilidad, umbral y versión del modelo.
-
-    Raises:
-        HTTPException: Si el modelo no está disponible o falla la predicción.
-
-    FastAPI responde con HTTP 422 automáticamente si la entrada no cumple
-    el contrato definido por el esquema Cliente.
+    FastAPI valida la entrada con `Paciente` antes de llegar aquí; si no la
+    cumple, responde 422 con la lista de campos incorrectos.
     """
-    # Comprobamos si el modelo está cargado en el estado compartido
     if "modelo" not in estado:
-        raise HTTPException(status_code=503, detail="Modelo no disponible")
-
-    # Cargamos una fila de cliente en un DataFrame
-    df_cliente = pd.DataFrame([cliente.model_dump()])
-
-    # Obtenemos la predicción
-    df_prediccion = predict_df(estado["modelo"], df_cliente, estado["umbral"])
-
-    # Extraemos los valores de la predicción
-    resultado = Prediccion(
-        abandona=int(df_prediccion["abandona"].iloc[0]),
-        probabilidad=float(df_prediccion["probabilidad"].iloc[0]),
+        raise HTTPException(
+            status_code=503,
+            detail=f"Modelo no disponible. {estado.get('error_carga', '')}",
+        )
+    df = pd.DataFrame([paciente.model_dump()])
+    pred = predict_df(estado["modelo"], df, estado["umbral"])
+    registrar_inferencia(estado["cfg"], "api", estado["model_version"], 1, 0)
+    return Prediccion(
+        clase=int(pred["clase"].iloc[0]),
+        probabilidad=round(float(pred["probabilidad"].iloc[0]), 4),
         umbral=float(estado["umbral"]),
-        model_version=estado["model_version"]
+        model_version=estado["model_version"],
     )
-    return resultado
