@@ -1,152 +1,226 @@
-"""Monitorización: ventanas de datos con drift controlado, informe Evidently y
-comparación del modelo actual frente a un candidato.
+"""Monitorización: simulación de drift e informe con Evidently.
 
 Uso (desde la raíz del proyecto, con el modelo ya entrenado):
 
-    uv run python -m mlops_course.monitoring simular --escenario covariables
+    uv run python -m mlops_course.monitoring simular --escenario estable
     uv run python -m mlops_course.monitoring informe
-    uv run python -m mlops_course.monitoring comparar
+    uv run python -m mlops_course.monitoring simular --escenario cambio
+    uv run python -m mlops_course.monitoring informe
 
-Escenarios de `simular` (todos con semilla fija):
-- estable:     muestra aleatoria de test -> no debería haber drift relevante.
-- covariables: remuestreo sesgado hacia cuotas altas, contrato mensual y cheque
-               electrónico. Cambia P(X) pero NO la relación real X -> Y.
-- concepto:    mismas features que `estable`, pero cambia la etiqueta en un
-               segmento (clientes bianuales que ahora abandonan). Cambia P(Y|X)
-               sin que los histogramas de features lo muestren.
+Cada `informe` guarda `resultados/drift_<escenario>.html` y `.json`. Si ya
+existe el del control (`estable`), el de `cambio` indica qué alertas son
+nuevas respecto a él: con muestras pequeñas el control también puede dar
+alertas por azar, y esas no deben atribuirse al cambio simulado. Se
+consideran atribuibles al cambio las alertas nuevas o cuyo p-valor es al
+menos 10 veces menor que en el control.
+
+Escenarios de `simular`:
+
+- `estable`: el lote actual es una copia del test sin cambios. Sirve de
+  control: con datos sin cambios no deberían aparecer alertas, o muy pocas.
+- `cambio`: el lote actual es una copia del test con un cambio controlado
+  en dos variables (configurable en `monitorizacion.cambios` del YAML).
+
+La referencia es siempre la partición de entrenamiento. Ni el CSV original
+ni el test usado en la evaluación se modifican: se trabaja sobre copias.
+
+Método (Evidently, `DataDriftPreset`): para muestras pequeñas aplica la
+prueba de Kolmogorov-Smirnov a las variables numéricas y chi-cuadrado a las
+categóricas. Una columna se marca con drift si su p-valor es < 0,05. Además
+se compara la probabilidad predicha por el modelo (prediction drift).
+
+Importante: el drift solo indica que los DATOS DE ENTRADA han cambiado.
+Sin etiquetas del lote actual no se puede medir si el modelo ha perdido
+rendimiento, y una alerta no justifica reentrenar automáticamente.
 """
 
 import argparse
+import json
+from datetime import datetime
 
-import numpy as np
 import pandas as pd
 from evidently import DataDefinition, Dataset, Report
 from evidently.presets import DataDriftPreset
 
 from mlops_course.config import load_config, resolve_path
-from mlops_course.data import (
-    CATEGORICAS,
-    FEATURES,
-    NUMERICAS,
-    TARGET,
-    load_data,
-    split_data,
-    x_y,
-)
-from mlops_course.models import build_pipeline
+from mlops_course.data import CATEGORICAS, FEATURES, NUMERICAS, load_data, split_data
 from mlops_course.predict import load_model, predict_df
-from mlops_course.train import evaluate
-
-TAMANO_VENTANA = 1000
-MARGEN_PROMOCION = 0.01  # mejora mínima de ROC AUC para promover un candidato
 
 
-def _particiones(cfg: dict) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def particiones(cfg: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Devuelve (train, test) con la misma partición que el entrenamiento."""
     df = load_data(resolve_path(cfg["datos"]["ruta"]))
-    return split_data(
-        df, cfg["datos"]["test_size"], cfg["datos"]["val_size"], cfg["semilla"]
-    )
+    return split_data(df, cfg["datos"]["test_size"], cfg["semilla"])
 
 
-def simular_ventana(test: pd.DataFrame, escenario: str, semilla: int) -> pd.DataFrame:
-    """Genera una ventana "actual" a partir de test, con un cambio controlado."""
-    # TODO S4: devolver TAMANO_VENTANA filas de `test` según el escenario:
-    #   - "estable"/"concepto": test.sample(..., replace=True, random_state=semilla)
-    #   - "covariables": muestreo con pesos que favorezcan cuota_mensual alta,
-    #     contrato "mensual" y pago "cheque_electronico" (parámetro weights=...).
-    #   - "concepto": además, poner TARGET=1 en ~40 % de los clientes "bianual"
-    #     (usa rng.random) para cambiar P(Y|X) sin tocar las features.
-    raise NotImplementedError("TODO S4: simular_ventana")
+def simular_lote(test: pd.DataFrame, escenario: str, cambios: dict) -> pd.DataFrame:
+    """Construye el lote «actual» a partir de una COPIA del test.
+
+    Args:
+        test: Partición de test (no se modifica).
+        escenario: `estable` (sin cambios) o `cambio` (cambio controlado).
+        cambios: Diccionario {columna: incremento} que se suma en `cambio`.
+
+    Returns:
+        Copia del test, sin `target` (en producción no habría etiquetas).
+    """
+    actual = test[FEATURES].copy()
+    if escenario == "cambio":
+        for columna, incremento in cambios.items():
+            actual[columna] = actual[columna] + incremento
+    elif escenario != "estable":
+        raise ValueError(f"Escenario desconocido: {escenario}")
+    return actual.reset_index(drop=True)
 
 
-def con_predicciones(model, df: pd.DataFrame, umbral: float) -> pd.DataFrame:
-    """Añade la probabilidad predicha para poder vigilar también prediction drift."""
+def con_probabilidad(model, df: pd.DataFrame, umbral: float) -> pd.DataFrame:
+    """Añade la probabilidad predicha para vigilar también la salida."""
     return df.assign(probabilidad=predict_df(model, df, umbral)["probabilidad"])
 
 
 def informe_drift(referencia: pd.DataFrame, actual: pd.DataFrame, salida) -> dict:
-    """Genera el informe HTML de Evidently y devuelve un resumen por columna."""
-    # TODO S4: crear un DataDefinition con columnas numéricas (NUMERICAS +
-    # "probabilidad") y categóricas; convertir referencia y actual con
-    # Dataset.from_pandas; ejecutar Report([DataDriftPreset()]).run(...);
-    # guardar con snapshot.save_html(str(salida)) y devolver un dict
-    # {columna: {"metodo", "valor", "umbral", "drift"}} a partir de
-    # snapshot.dict()["metrics"] (métricas cuyo metric_name empieza por
-    # "ValueDrift("; su "config" trae column, method y threshold).
-    raise NotImplementedError("TODO S4: informe_drift")
+    """Compara referencia y actual con Evidently y guarda el informe HTML.
 
-
-def comparar_modelos(cfg: dict, train: pd.DataFrame, actual: pd.DataFrame) -> dict:
-    """Actual vs candidato con etiquetas "maduras" de la ventana actual.
-
-    La mitad de la ventana (etiquetas ya confirmadas) se usa para reentrenar el
-    candidato junto con train; la otra mitad, para evaluar a ambos por igual.
+    Returns:
+        Diccionario por columna con método, p-valor, umbral y si hay drift.
     """
-    # TODO S4: separar la ventana en dos mitades (maduras / evaluacion), entrenar
-    # un candidato con build_pipeline sobre train + maduras, evaluar actual y
-    # candidato con evaluate() sobre `evaluacion` y decidir: promover solo si la
-    # ROC AUC mejora al menos MARGEN_PROMOCION y el F1 no empeora.
-    raise NotImplementedError("TODO S4: comparar_modelos")
+    definicion = DataDefinition(
+        numerical_columns=[*NUMERICAS, "probabilidad"],
+        categorical_columns=CATEGORICAS,
+    )
+    columnas = [*FEATURES, "probabilidad"]
+    ref = Dataset.from_pandas(referencia[columnas], data_definition=definicion)
+    act = Dataset.from_pandas(actual[columnas], data_definition=definicion)
+    snapshot = Report([DataDriftPreset()]).run(current_data=act, reference_data=ref)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.save_html(str(salida))
+
+    resumen = {}
+    for metrica in snapshot.dict()["metrics"]:
+        if metrica["metric_name"].startswith("ValueDrift("):
+            config = metrica["config"]
+            metodo, umbral, valor = (
+                config["method"],
+                config["threshold"],
+                metrica["value"],
+            )
+            # p-valor pequeño (o distancia grande) indica drift.
+            drift = valor < umbral if "p_value" in metodo else valor > umbral
+            resumen[config["column"]] = {
+                "metodo": metodo,
+                "valor": round(float(valor), 4),
+                "umbral": umbral,
+                "drift": bool(drift),
+            }
+    return resumen
+
+
+def estadisticas(referencia: pd.DataFrame, actual: pd.DataFrame) -> pd.DataFrame:
+    """Medias de referencia y actual de las numéricas y la probabilidad."""
+    columnas = [*NUMERICAS, "probabilidad"]
+    tabla = pd.DataFrame(
+        {
+            "media_referencia": referencia[columnas].mean(),
+            "media_actual": actual[columnas].mean(),
+        }
+    )
+    tabla["diferencia"] = tabla["media_actual"] - tabla["media_referencia"]
+    return tabla.round(3)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Monitorización y drift")
-    parser.add_argument("accion", choices=["simular", "informe", "comparar"])
-    parser.add_argument(
-        "--escenario",
-        default="covariables",
-        choices=["estable", "covariables", "concepto"],
-    )
+    parser = argparse.ArgumentParser(description="Simula drift y genera el informe")
+    parser.add_argument("accion", choices=["simular", "informe"])
+    parser.add_argument("--escenario", default="cambio", choices=["estable", "cambio"])
     parser.add_argument("--entorno", default=None)
     args = parser.parse_args()
 
     cfg = load_config(args.entorno)
     mon = cfg["monitorizacion"]
     ruta_ref, ruta_act = resolve_path(mon["referencia"]), resolve_path(mon["actual"])
-    train, _, test = _particiones(cfg)
 
     if args.accion == "simular":
+        train, test = particiones(cfg)
+        actual = simular_lote(test, args.escenario, mon["cambios"])
         ruta_ref.parent.mkdir(parents=True, exist_ok=True)
-        train.to_csv(ruta_ref, index=False)
-        ventana = simular_ventana(test, args.escenario, cfg["semilla"])
-        ventana.to_csv(ruta_act, index=False)
+        train[FEATURES].to_csv(ruta_ref, index=False)
+        actual.to_csv(ruta_act, index=False)
+        # Se guarda qué escenario se simuló para que el informe lo indique.
+        ruta_act.with_suffix(".json").write_text(
+            json.dumps({"escenario": args.escenario, "cambios": mon["cambios"]}),
+            encoding="utf-8",
+        )
         print(f"Referencia (train): {len(train)} filas -> {ruta_ref}")
-        print(f"Ventana actual ({args.escenario}): {len(ventana)} filas -> {ruta_act}")
-        print(
-            f"Tasa de abandono observada: ref {train[TARGET].mean():.3f}"
-            f" | actual {ventana[TARGET].mean():.3f}"
-        )
+        print(f"Actual ({args.escenario}): {len(actual)} filas -> {ruta_act}")
+        if args.escenario == "cambio":
+            print(f"Cambios aplicados a la copia del test: {mon['cambios']}")
+        return
 
-    elif args.accion == "informe":
-        model, metadatos = load_model(cfg)
-        umbral = cfg["modelo"]["umbral"]
-        referencia = con_predicciones(model, pd.read_csv(ruta_ref), umbral)
-        actual = con_predicciones(model, pd.read_csv(ruta_act), umbral)
-        resumen = informe_drift(referencia, actual, resolve_path(mon["informe"]))
-        print(f"Modelo {metadatos['model_version']} · drift por columna:")
-        for columna, r in resumen.items():
-            marca = "DRIFT" if r["drift"] else "ok"
-            print(
-                f"  {columna:<18} {marca:<5} {r['valor']:.4f}"
-                f" (umbral {r['umbral']}, {r['metodo']})"
-            )
-        print(
-            f"Media de probabilidad predicha: ref {referencia.probabilidad.mean():.3f}"
-            f" | actual {actual.probabilidad.mean():.3f}"
-        )
+    # Acción `informe` ------------------------------------------------------
+    model, metadatos = load_model(cfg)
+    umbral = metadatos["umbral"]
+    referencia = con_probabilidad(model, pd.read_csv(ruta_ref), umbral)
+    actual = con_probabilidad(model, pd.read_csv(ruta_act), umbral)
+    simulacion = json.loads(ruta_act.with_suffix(".json").read_text(encoding="utf-8"))
 
-    else:
-        r = comparar_modelos(cfg, train, pd.read_csv(ruta_act))
-        print(
-            f"Modelo actual (versión {r['version_actual']}) vs candidato, mismos datos:"
-        )
-        for nombre in ("roc_auc", "f1", "recall", "precision"):
-            print(
-                f"  {nombre}: actual {r['actual'][nombre]:.4f}"
-                f" | candidato {r['candidato'][nombre]:.4f}"
-            )
-        print(f"Decisión propuesta: {r['decision']}")
-        print(f"Mejora de ROC AUC del candidato: {r['mejora_roc_auc']:+.4f}")
+    escenario = simulacion["escenario"]
+    dir_salida = resolve_path(mon["salida"])
+    ruta_html = dir_salida / f"drift_{escenario}.html"
+    ruta_resumen = dir_salida / f"drift_{escenario}.json"
+    resumen = informe_drift(referencia, actual, ruta_html)
+    tabla = estadisticas(referencia, actual)
+    con_drift = [c for c, r in resumen.items() if r["drift"]]
+
+    # Comparación con el control: alertas nuevas o mucho más fuertes que
+    # las que ya aparecían sin ningún cambio (factor 10 en el p-valor).
+    ruta_control = dir_salida / "drift_estable.json"
+    nuevas = None
+    if escenario == "cambio" and ruta_control.exists():
+        control = json.loads(ruta_control.read_text(encoding="utf-8"))["detalle"]
+        nuevas = [
+            c
+            for c in con_drift
+            if not control[c]["drift"] or resumen[c]["valor"] < control[c]["valor"] / 10
+        ]
+
+    resultado = {
+        "fecha": datetime.now().isoformat(timespec="seconds"),
+        "model_version": metadatos["model_version"],
+        "escenario": escenario,
+        "cambios_simulados": simulacion["cambios"] if escenario == "cambio" else {},
+        "filas_referencia": len(referencia),
+        "filas_actual": len(actual),
+        "criterio": "p-valor < 0.05 (K-S numéricas, chi-cuadrado categóricas)",
+        "columnas_con_drift": con_drift,
+        "atribuibles_al_cambio": nuevas,
+        "positivos_predichos": {
+            "referencia": round(float((referencia.probabilidad >= umbral).mean()), 3),
+            "actual": round(float((actual.probabilidad >= umbral).mean()), 3),
+        },
+        "detalle": resumen,
+        "medias": tabla.to_dict(orient="index"),
+    }
+    ruta_resumen.write_text(
+        json.dumps(resultado, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    print(f"Escenario: {escenario} | modelo {metadatos['model_version']}")
+    print(f"Referencia {len(referencia)} filas | actual {len(actual)} filas\n")
+    for columna, r in resumen.items():
+        marca = "DRIFT" if r["drift"] else "ok"
+        print(f"  {columna:<13} {marca:<5} p-valor={r['valor']:.4f} ({r['metodo']})")
+    print("\nMedias (referencia vs actual):")
+    print(tabla.to_string())
+    print(
+        f"\n% pacientes clasificados como enfermos: "
+        f"ref {resultado['positivos_predichos']['referencia']:.1%} | "
+        f"actual {resultado['positivos_predichos']['actual']:.1%}"
+    )
+    print(f"Columnas con alerta: {con_drift}")
+    if nuevas is not None:
+        print(f"Alertas atribuibles al cambio (vs control): {nuevas}")
+    print(f"\nInforme HTML: {ruta_html}")
+    print(f"Resumen JSON: {ruta_resumen}")
 
 
 if __name__ == "__main__":

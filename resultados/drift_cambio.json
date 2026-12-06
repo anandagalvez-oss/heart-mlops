@@ -1,0 +1,145 @@
+{
+  "fecha": "2026-12-06T14:34:54",
+  "model_version": "heart-disease-v1",
+  "escenario": "cambio",
+  "cambios_simulados": {
+    "age": 10,
+    "chol": 40
+  },
+  "filas_referencia": 242,
+  "filas_actual": 61,
+  "criterio": "p-valor < 0.05 (K-S numéricas, chi-cuadrado categóricas)",
+  "columnas_con_drift": [
+    "age",
+    "chol",
+    "restecg",
+    "ca",
+    "thal"
+  ],
+  "atribuibles_al_cambio": [
+    "age",
+    "chol"
+  ],
+  "positivos_predichos": {
+    "referencia": 0.438,
+    "actual": 0.541
+  },
+  "detalle": {
+    "age": {
+      "metodo": "K-S p_value",
+      "valor": 0.0,
+      "umbral": 0.05,
+      "drift": true
+    },
+    "trestbps": {
+      "metodo": "K-S p_value",
+      "valor": 0.2762,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "chol": {
+      "metodo": "K-S p_value",
+      "valor": 0.0029,
+      "umbral": 0.05,
+      "drift": true
+    },
+    "thalach": {
+      "metodo": "K-S p_value",
+      "valor": 0.9517,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "oldpeak": {
+      "metodo": "K-S p_value",
+      "valor": 0.2218,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "probabilidad": {
+      "metodo": "K-S p_value",
+      "valor": 0.3641,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "sex": {
+      "metodo": "Z-test p_value",
+      "valor": 0.8848,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "cp": {
+      "metodo": "chi-square p_value",
+      "valor": 0.3754,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "fbs": {
+      "metodo": "Z-test p_value",
+      "valor": 0.7047,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "restecg": {
+      "metodo": "chi-square p_value",
+      "valor": 0.0,
+      "umbral": 0.05,
+      "drift": true
+    },
+    "exang": {
+      "metodo": "Z-test p_value",
+      "valor": 0.9831,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "slope": {
+      "metodo": "chi-square p_value",
+      "valor": 0.6781,
+      "umbral": 0.05,
+      "drift": false
+    },
+    "ca": {
+      "metodo": "chi-square p_value",
+      "valor": 0.0127,
+      "umbral": 0.05,
+      "drift": true
+    },
+    "thal": {
+      "metodo": "chi-square p_value",
+      "valor": 0.031,
+      "umbral": 0.05,
+      "drift": true
+    }
+  },
+  "medias": {
+    "age": {
+      "media_referencia": 54.55,
+      "media_actual": 64.0,
+      "diferencia": 9.45
+    },
+    "trestbps": {
+      "media_referencia": 130.959,
+      "media_actual": 134.59,
+      "diferencia": 3.631
+    },
+    "chol": {
+      "media_referencia": 249.839,
+      "media_actual": 274.213,
+      "diferencia": 24.374
+    },
+    "thalach": {
+      "media_referencia": 149.963,
+      "media_actual": 148.197,
+      "diferencia": -1.766
+    },
+    "oldpeak": {
+      "media_referencia": 0.999,
+      "media_actual": 1.2,
+      "diferencia": 0.201
+    },
+    "probabilidad": {
+      "media_referencia": 0.481,
+      "media_actual": 0.53,
+      "diferencia": 0.05
+    }
+  }
+}

@@ -64,6 +64,9 @@ api:
   port: 8000
 
 monitorizacion:
-  referencia: data/monitoring/referencia.csv
-  actual: data/monitoring/actual.csv
-  informe: reports/drift_report.html
+  referencia: data/monitoring/referencia.csv   # copia de train (se regenera)
+  actual: data/monitoring/actual.csv           # copia de test con el cambio
+  salida: resultados        # drift_<escenario>.html (Evidently) y .json (resumen)
+  cambios:            # cambio controlado del escenario `cambio` (se suma)
+    age: 10           # población 10 años mayor
+    chol: 40          # colesterol 40 mg/dl más alto
