@@ -1,1 +1,1 @@
-"""Proyecto de prácticas MLOps: abandono de clientes (churn)."""
+"""Proyecto final MLOps: clasificación de enfermedad cardíaca (Heart Disease)."""

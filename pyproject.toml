@@ -1,7 +1,7 @@
 [project]
 name = "mlops-course"
 version = "0.1.0"
-description = "Proyecto de prácticas MLOps: del notebook a un modelo utilizable (churn)."
+description = "Proyecto final MLOps: pipeline reproducible, API y drift para Heart Disease (uso académico)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -46,8 +46,3 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.ruff.lint.per-file-ignores]
-# Imports preparados para los TODO pendientes. Puedes borrar esta sección al
-# terminar la práctica 4.
-"src/mlops_course/*.py" = ["F401"]
