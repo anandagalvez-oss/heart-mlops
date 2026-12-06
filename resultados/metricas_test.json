@@ -1,6 +1,6 @@
 {
   "modelo": "logreg_C0.1_balanced",
-  "model_version": "heart-disease-v2",
+  "model_version": "heart-disease-v1",
   "umbral": 0.5,
   "test": {
     "recall": 0.9286,
