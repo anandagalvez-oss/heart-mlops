@@ -64,7 +64,7 @@ Git en Windows convierte por defecto los finales de línea de los archivos de te
 - **Ausentes (sin datos):** 4 en `ca` y 2 en `thal`. Se imputan dentro del pipeline (ver apartado 5).
 - **Duplicados:** 0. El código lo comprueba antes de la partición para que ningún registro quede repartido entre entrenamiento y test.
 - **Partición:** estratificada 80/20 con semilla 42, con 242 filas de entrenamiento y 61 de test, ambas con un 45,9 % de positivos. Estratificar garantiza que el test sea representativo: con solo 61 filas, un reparto al azar podría desequilibrar las clases.
-- **Atípicos:** `chol` llega a 564 mg/dl, cuando el 75 % de los pacientes está por debajo de 275. Se conserva por ser clínicamente posible y para no modificar la copia oficial.
+- **Atípicos:** `chol` llega a 564 mg/dl, cuando el 75 % de las personas está por debajo de 275. Se conserva por ser clínicamente posible y para no modificar la copia oficial.
 - **Tipos:** `ca` y `thal` aparecen como decimales porque pandas no puede guardar ausentes en columnas de enteros. Son códigos, no cantidades, y se tratan como categóricas.
 
 ---
@@ -140,7 +140,7 @@ Una baseline y dos familias de modelos, con dos configuraciones cada una (`confi
 
 | Experimento | Configuración | Motivo |
 |---|---|---|
-| `baseline_dummy` | Predice siempre la clase mayoritaria (sano) | Suelo de referencia: cualquier modelo útil debe superarlo |
+| `baseline_dummy` | Predice siempre la clase mayoritaria (sin enfermedad) | Suelo de referencia: cualquier modelo útil debe superarlo |
 | `logreg_C1` | Regresión logística, C = 1 | Punto de partida |
 | `logreg_C0.1_balanced` | C = 0,1 (más regularización) + `class_weight=balanced` | Modelo más simple para un dataset pequeño y más peso a la clase enferma |
 | `rf_200_prof5` | Random Forest, 200 árboles, profundidad máxima 5 | Limitar la profundidad para no memorizar los datos |
@@ -155,13 +155,13 @@ Una baseline y dos familias de modelos, con dos configuraciones cada una (`confi
 
 | Error | Qué significa | Consecuencia |
 |---|---|---|
-| Falso negativo (FN) | Un enfermo clasificado como sano | El más grave: el paciente no recibe atención |
-| Falso positivo (FP) | Un sano clasificado como enfermo | Pruebas innecesarias, coste sanitario y preocupación del paciente |
+| Falso negativo (FN) | Una persona enferma clasificada como sana | El más grave: la persona no recibe atención |
+| Falso positivo (FP) | Una persona sana clasificada como enferma | Pruebas innecesarias, coste sanitario y preocupación de la persona |
 
-- **Métrica principal:** recall, el porcentaje de enfermos que el modelo detecta, porque prioriza evitar falsos negativos.
-- **Precisión mínima:** un modelo que dijera "enfermo" a todos tendría recall 1 y sería inútil, así que se exige además una precisión ≥ 0,70 (de cada 10 pacientes marcados como enfermos, al menos 7 deben serlo).
+- **Métrica principal:** recall, el porcentaje de casos de enfermedad que el modelo detecta, porque prioriza evitar falsos negativos.
+- **Precisión mínima:** un modelo que diera positivo a todo el mundo tendría recall 1 y sería inútil, así que se exige además una precisión ≥ 0,70 (de cada 10 casos marcados como positivos, al menos 7 deben serlo).
 - **Regla de selección:** máximo recall en validación cruzada entre los modelos con precisión ≥ 0,70.
-- **Métricas secundarias:** precisión, F1 (equilibrio entre recall y precisión), ROC-AUC (capacidad de ordenar a los pacientes por riesgo, sin depender del umbral) y accuracy.
+- **Métricas secundarias:** precisión, F1 (equilibrio entre recall y precisión), ROC-AUC (capacidad de ordenar a las personas por riesgo, sin depender del umbral) y accuracy.
 
 ### Resultados en validación cruzada (entrenamiento, media de 5 folds)
 
@@ -173,7 +173,7 @@ Una baseline y dos familias de modelos, con dos configuraciones cada una (`confi
 | rf_200_prof5 | 0,764 | 0,808 | 0,780 | 0,892 | 0,806 |
 | rf_300_balanced | 0,774 | 0,775 | 0,770 | 0,902 | 0,789 |
 
-- **Entre familias:** la regresión logística es al menos tan buena como el Random Forest, algo esperable con solo 242 filas. Al ser más simple e interpretable, se prefiere. Ambas tienen un ROC-AUC similar (~0,90): ordenan a los pacientes por riesgo de forma parecida y se diferencian al aplicar el umbral.
+- **Entre familias:** la regresión logística es al menos tan buena como el Random Forest, algo esperable con solo 242 filas. Al ser más simple e interpretable, se prefiere. Ambas tienen un ROC-AUC similar (~0,90): ordenan a las personas por riesgo de forma parecida y se diferencian al aplicar el umbral.
 - **Dentro de cada familia:** `class_weight=balanced` sube el recall y baja la precisión. Es el equilibrio entre falsos negativos y falsos positivos.
 - **Prudencia:** las diferencias son de 2 a 5 puntos y, con tan pocos datos, parte de ellas puede deberse al azar.
 
@@ -187,12 +187,12 @@ Una baseline y dos familias de modelos, con dos configuraciones cada una (`confi
 | ROC-AUC | 0,965 | 0,500 |
 | Accuracy | 0,885 | 0,541 |
 
-| | Predice sano | Predice enfermo |
+| | Predice sin enfermedad | Predice con enfermedad |
 |---|---|---|
-| Realmente sano (33) | TN = 28 | FP = 5 |
-| Realmente enfermo (28) | FN = 2 | TP = 26 |
+| Realmente sin enfermedad (33) | TN = 28 | FP = 5 |
+| Realmente con enfermedad (28) | FN = 2 | TP = 26 |
 
-El modelo detecta 26 de los 28 enfermos y genera 5 falsas alarmas. La baseline no detecta a ninguno, aunque su accuracy del 54 % muestra por qué la accuracy no sirve como métrica principal.
+El modelo detecta 26 de los 28 casos de enfermedad y genera 5 falsas alarmas. La baseline no detecta a ninguno, aunque su accuracy del 54 % muestra por qué la accuracy no sirve como métrica principal.
 
 | Matriz de confusión | Curva ROC |
 |---|---|
@@ -246,7 +246,7 @@ Un CSV con columnas incorrectas (o que incluya `target`) se rechaza con un mensa
 | Endpoint | Descripción |
 |---|---|
 | `GET /health` | Estado y versión del modelo cargado |
-| `POST /predict` | Predicción para un paciente (JSON con las 13 variables) |
+| `POST /predict` | Predicción para una persona (JSON con las 13 variables) |
 
 ![Documentación interactiva de la API](docs/img/api_docs.png)
 
@@ -254,7 +254,7 @@ Un CSV con columnas incorrectas (o que incluya `target`) se rechaza con un mensa
   ```json
   {"clase": 0, "probabilidad": 0.4598, "umbral": 0.5, "model_version": "heart-disease-v1"}
   ```
-  La probabilidad está cerca del umbral: el modelo no está seguro con este paciente, y por eso se devuelve la probabilidad además de la clase.
+  La probabilidad está cerca del umbral: el modelo no está seguro con esta persona, y por eso se devuelve la probabilidad además de la clase.
 - **Ejemplo inválido** (`cp: 9` y campo `target`), respuesta 422 con los campos erróneos:
   ```json
   {"detail": "Entrada no válida",
@@ -265,7 +265,7 @@ Un CSV con columnas incorrectas (o que incluya `target`) se rechaza con un mensa
 
 ### Registro de inferencia
 
-Cada ejecución batch y cada petición a la API añaden una línea a `logs/inferencia.jsonl`. Es un registro de uso del modelo (auditoría), no sirve para reproducirlo: deja constancia de cuándo se ha usado, con qué versión, cuántos registros se han procesado y cuántos errores ha habido. Nunca guarda los valores clínicos de los pacientes, solo los nombres de los campos erróneos.
+Cada ejecución batch y cada petición a la API añaden una línea a `logs/inferencia.jsonl`. Es un registro de uso del modelo (auditoría), no sirve para reproducirlo: deja constancia de cuándo se ha usado, con qué versión, cuántos registros se han procesado y cuántos errores ha habido. Nunca guarda los valores clínicos de las personas, solo los nombres de los campos erróneos.
 
 ```json
 {"fecha": "2026-12-06T12:40:00", "origen": "batch", "model_version": "heart-disease-v1", "registros": 4, "errores": 3, "campos_con_error": ["age", "cp", "thal"]}
@@ -275,7 +275,7 @@ Cada ejecución batch y cada petición a la API añaden una línea a `logs/infer
 
 ## 7. Monitorización y drift
 
-El drift es un cambio en la distribución de los datos de entrada respecto a los datos con los que se entrenó el modelo. No mide si el modelo acierta (para eso harían falta diagnósticos reales), sino si los pacientes que llegan se parecen a los de entrenamiento.
+El drift es un cambio en la distribución de los datos de entrada respecto a los datos con los que se entrenó el modelo. No mide si el modelo acierta (para eso harían falta diagnósticos reales), sino si las personas que llegan se parecen a las de entrenamiento.
 
 ### Método
 
@@ -304,14 +304,14 @@ Informes completos: `resultados/drift_estable.html` y `resultados/drift_cambio.h
 
 ### Interpretación
 
-- **Qué ha cambiado:** en el control ya aparecen alertas en `chol` (en el límite, p = 0,045), `thal`, `ca` y `restecg`. Se deben al azar: con solo 61 pacientes, diferencias de 2 a 4 personas en categorías poco frecuentes parecen grandes (por ejemplo, `restecg = 1` aparece en 1 paciente de entrenamiento y en 3 de test). Al simular el cambio, aparece una alerta nueva y clara en `age` y la de `chol` se refuerza: son las dos alertas atribuibles al cambio.
-- **Alcance:** las predicciones apenas cambian. La probabilidad media predicha pasa de 0,51 a 0,53 sin alerta (p = 0,36), y los pacientes clasificados como enfermos pasan del 50,8 % al 54,1 % (2 de 61). Sin diagnósticos reales del lote actual no se puede medir si el modelo acierta menos: drift no equivale a pérdida de rendimiento. Además, algunos pacientes quedan fuera del rango de edad de entrenamiento (hasta 84 años frente a 77), donde el modelo extrapola.
+- **Qué ha cambiado:** en el control ya aparecen alertas en `chol` (en el límite, p = 0,045), `thal`, `ca` y `restecg`. Se deben al azar: con solo 61 pacientes, diferencias de 2 a 4 personas en categorías poco frecuentes parecen grandes (por ejemplo, `restecg = 1` aparece en 1 persona de entrenamiento y en 3 de test). Al simular el cambio, aparece una alerta nueva y clara en `age` y la de `chol` se refuerza: son las dos alertas atribuibles al cambio.
+- **Alcance:** las predicciones apenas cambian. La probabilidad media predicha pasa de 0,51 a 0,53 sin alerta (p = 0,36), y las personas clasificadas como positivas pasan del 50,8 % al 54,1 % (2 de 61). Sin diagnósticos reales del lote actual no se puede medir si el modelo acierta menos: drift no equivale a pérdida de rendimiento. Además, algunos pacientes quedan fuera del rango de edad de entrenamiento (hasta 84 años frente a 77), donde el modelo extrapola.
 - **Actuación propuesta:** una alerta no justifica reentrenar automáticamente. Antes hay que:
   1. comprobar que no se trata de un error de captura de datos (unidades, cambios en el sistema);
   2. entender la causa (por ejemplo, pacientes derivados de otros hospitales o centros geriátricos);
   3. obtener diagnósticos reales de una muestra y medir el recall y la precisión.
 
-  Solo si el rendimiento empeora, se reentrenaría con datos antiguos y nuevos, y el nuevo modelo sustituiría al actual únicamente si mejora sobre los mismos pacientes. Mientras tanto, los pacientes fuera del rango de entrenamiento se revisarían manualmente.
+  Solo si el rendimiento empeora, se reentrenaría con datos antiguos y nuevos, y el nuevo modelo sustituiría al actual únicamente si mejora sobre los mismos pacientes. Mientras tanto, las personas fuera del rango de entrenamiento se revisarían manualmente.
 - **Límites del análisis:** con 61 filas las pruebas son poco sensibles, el chi-cuadrado no es fiable en categorías con menos de 5 casos esperados y, al hacer 14 pruebas con un umbral del 5 %, es esperable alguna falsa alarma. Por eso se compara siempre con un control.
 
 ---
@@ -342,21 +342,21 @@ Los tests que necesitan el modelo se marcan como *skipped* si aún no se ha entr
 
 ### Limitación relevante
 
-El modelo deja escapar 2 de los 28 enfermos del test (recall 0,93), pero este valor es poco preciso porque se calcula con muy pocos casos:
+El modelo deja escapar 2 de los 28 casos de enfermedad del test (recall 0,93), pero este valor es poco preciso porque se calcula con muy pocos casos:
 
-- **Cada paciente pesa mucho:** con 28 enfermos, cada uno representa 1/28 ≈ 3,6 puntos de recall. Si el modelo hubiera fallado un enfermo más, el recall bajaría de 0,93 a 0,89; con uno menos, subiría a 0,96.
-- **Margen de incertidumbre:** el intervalo de confianza al 95 % es el rango de valores en el que, razonablemente, estaría el recall real si repitiéramos la evaluación con otros pacientes. Aquí va aproximadamente de 0,77 a 0,98: un rango amplio, que indica que no podemos asegurar con precisión cuántos enfermos detectaría el modelo en la práctica.
+- **Cada caso pesa mucho:** con 28 casos de enfermedad, cada uno representa 1/28 ≈ 3,6 puntos de recall. Si el modelo hubiera fallado un caso más, el recall bajaría de 0,93 a 0,89; con uno menos, subiría a 0,96.
+- **Margen de incertidumbre:** el intervalo de confianza al 95 % es el rango de valores en el que, razonablemente, estaría el recall real si repitiéramos la evaluación con otras personas. Aquí va aproximadamente de 0,77 a 0,98: un rango amplio, que indica que no podemos asegurar con precisión cuántos casos de enfermedad detectaría el modelo en la práctica.
 - **Generalización:** el dataset (303 pacientes de Cleveland, 1988) no permite trasladar los resultados a otras poblaciones ni a la práctica clínica actual.
 
 ### Siguiente paso: ajustar el umbral de decisión
 
-El modelo calcula una probabilidad para cada paciente y lo clasifica como enfermo si es ≥ 0,5. Ese umbral no es obligatorio: si se baja (por ejemplo, a 0,35), el modelo se vuelve más prudente, detecta más enfermos (menos falsos negativos) a cambio de más falsas alarmas (más falsos positivos).
+El modelo calcula una probabilidad para cada paciente y clasifica el caso como positivo si es ≥ 0,5. Ese umbral no es obligatorio: si se baja (por ejemplo, a 0,35), el modelo se vuelve más prudente, detecta más casos de enfermedad (menos falsos negativos) a cambio de más falsas alarmas (más falsos positivos).
 
 No se ha hecho en este proyecto porque elegir el umbral mirando el test sería hacer trampa: el test dejaría de ser una evaluación independiente. Lo correcto sería:
 
-1. Obtener, con validación cruzada dentro de entrenamiento, la probabilidad que el modelo asigna a cada paciente cuando no lo ha visto al entrenar.
+1. Obtener, con validación cruzada dentro de entrenamiento, la probabilidad que el modelo asigna a cada paciente con datos que no ha usado para entrenar.
 2. Calcular recall y precisión para varios umbrales (de 0,2 a 0,6). La función `plot_threshold_metrics` de `visualization.py` dibuja esa curva.
-3. Elegir el umbral con un criterio fijado de antemano, idealmente con apoyo clínico sobre el coste de cada error. Por ejemplo: el menor umbral que mantenga la precisión ≥ 0,70.
+3. Elegir el umbral con un criterio fijado de antemano, idealmente junto al personal sanitario, según el coste de cada error. Por ejemplo: el menor umbral que mantenga la precisión ≥ 0,70.
 4. Confirmar una sola vez en test y registrar el resultado como una nueva versión del modelo, con el umbral guardado en sus metadatos.
 
 Con una muestra tan pequeña, el umbral elegido también tendría incertidumbre, por lo que convendría revisarlo cuando haya más datos.
